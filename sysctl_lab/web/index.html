@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>容器内核参数隔离仿真台</title>
+<style>
+:root {
+  --bg: #0f141b; --panel: #171e29; --panel2: #1f2937; --line: #2a3646;
+  --txt: #dbe4ef; --dim: #8595a8; --accent: #4ea1ff;
+  --safe: #3fb96b; --danger: #e0584f; --deny: #c98a2e; --inherited: #a78bfa;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--txt);
+  font: 13px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", monospace; }
+header { padding: 16px 24px; border-bottom: 1px solid var(--line);
+  background: var(--panel); }
+header h1 { margin: 0 0 4px; font-size: 18px; }
+header .meta { color: var(--dim); font-size: 12px; }
+nav { display: flex; gap: 4px; padding: 0 24px; background: var(--panel);
+  border-bottom: 1px solid var(--line); }
+nav button { background: none; border: none; color: var(--dim); padding: 12px 18px;
+  cursor: pointer; font-size: 13px; border-bottom: 2px solid transparent; }
+nav button.active { color: var(--accent); border-bottom-color: var(--accent); }
+main { padding: 20px 24px; max-width: 1500px; margin: 0 auto; }
+.tab { display: none; } .tab.active { display: block; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px; margin-bottom: 20px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 14px; }
+.card .k { color: var(--dim); font-size: 12px; }
+.card .v { font-size: 26px; font-weight: 600; margin-top: 4px; }
+table { width: 100%; border-collapse: collapse; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line);
+  vertical-align: top; }
+th { background: var(--panel2); color: var(--dim); font-weight: 600;
+  position: sticky; top: 0; }
+tr:last-child td { border-bottom: none; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px;
+  font-size: 11px; white-space: nowrap; }
+.b-safe { background: rgba(63,185,107,.15); color: var(--safe); }
+.b-dangerous { background: rgba(224,88,79,.15); color: var(--danger); }
+.b-denied { background: rgba(201,138,46,.15); color: var(--deny); }
+.b-inherited { background: rgba(167,139,250,.18); color: var(--inherited); }
+.b-default { background: var(--panel2); color: var(--dim); }
+.src { font-size: 11px; color: var(--dim); }
+.controls { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+select, input { background: var(--panel2); color: var(--txt);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; }
+section.box { background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 16px; margin-bottom: 18px; }
+section.box h3 { margin: 0 0 10px; font-size: 14px; color: var(--accent); }
+.small { font-size: 12px; color: var(--dim); }
+code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+.scroll { max-height: 560px; overflow: auto; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 1000px) { .two { grid-template-columns: 1fr; } }
+.pill { font-size: 11px; padding: 0 6px; border-radius: 4px;
+  border: 1px solid var(--line); color: var(--dim); }
+ul.tight { margin: 6px 0; padding-left: 20px; }
+ul.tight li { margin: 2px 0; }
+.val-cell { white-space: nowrap; }
+.hist { font-size: 11px; color: var(--dim); margin-top: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>容器内核参数隔离 · 分析与仿真台</h1>
+  <div class="meta" id="meta-line">加载中…</div>
+</header>
+<nav>
+  <button data-tab="overview" class="active">总览与指标</button>
+  <button data-tab="params">参数归属 (48)</button>
+  <button data-tab="nodes">节点视图</button>
+  <button data-tab="plan">名单整改与规划</button>
+  <button data-tab="order">时序演示</button>
+</nav>
+<main>
+  <!-- 总览 -->
+  <div class="tab active" id="tab-overview">
+    <div class="cards" id="kpi-cards"></div>
+    <section class="box">
+      <h3>四种策略对比 (同一批 31 个服务)</h3>
+      <table id="policy-table"></table>
+    </section>
+    <section class="box">
+      <h3>旧名单下的误伤事件 —— 谁改了谁的</h3>
+      <div class="scroll"><table id="incident-table"></table></div>
+    </section>
+    <section class="box">
+      <h3>各策略下起不来的服务</h3>
+      <table id="failed-table"></table>
+    </section>
+  </div>
+
+  <!-- 参数归属 -->
+  <div class="tab" id="tab-params">
+    <div class="controls">
+      <input id="param-search" placeholder="按参数名过滤…" size="28">
+      <select id="filter-scope"><option value="">全部归属</option></select>
+      <select id="filter-class"><option value="">全部真实类别</option>
+        <option value="safe">safe 可放心改</option>
+        <option value="dangerous">dangerous 会影响别人</option>
+        <option value="denied">denied 改不了</option></select>
+      <select id="filter-mismatch">
+        <option value="">全部</option>
+        <option value="yes">只看平台判错的</option>
+      </select>
+    </div>
+    <div class="scroll"><table id="param-table"></table></div>
+  </div>
+
+  <!-- 节点视图 -->
+  <div class="tab" id="tab-nodes">
+    <div class="controls">
+      <select id="node-select"></select>
+      <select id="node-policy">
+        <option value="legacy">旧放行名单</option>
+        <option value="banall">一刀切全禁</option>
+        <option value="truth">真值安全名单</option>
+        <option value="remediated">整改后</option>
+      </select>
+      <input id="node-param-search" placeholder="按参数名过滤…" size="28">
+    </div>
+    <section class="box">
+      <h3>节点 init 空间当前值 (节点视角)</h3>
+      <div class="scroll"><table id="node-init-table"></table></div>
+    </section>
+    <section class="box">
+      <h3>各容器看到的值与来源 (容器视角)</h3>
+      <div class="scroll"><table id="node-container-table"></table></div>
+    </section>
+  </div>
+
+  <!-- 规划 -->
+  <div class="tab" id="tab-plan">
+    <div class="two">
+      <section class="box"><h3>放行名单: 补入</h3>
+        <div id="plan-add" class="small"></div></section>
+      <section class="box"><h3>放行名单: 移除 (错放的全局/只读)</h3>
+        <div id="plan-remove" class="small"></div></section>
+    </div>
+    <section class="box"><h3>节点层统一设置</h3>
+      <table id="plan-nodes"></table></section>
+    <section class="box"><h3>专用节点搬迁</h3>
+      <div class="scroll"><table id="plan-reloc"></table></div></section>
+    <section class="box"><h3>host 网络/IPC 收敛规则</h3>
+      <table id="plan-host"></table></section>
+    <section class="box"><h3>无法满足、需人工改配置</h3>
+      <table id="plan-infeasible"></table></section>
+    <section class="box"><h3>方案依据</h3><ul class="tight" id="plan-rationale"></ul></section>
+  </div>
+
+  <!-- 时序 -->
+  <div class="tab" id="tab-order">
+    <p class="small">同一参数两种操作顺序: ① 节点先改再起容器 ② 先起容器再改节点。
+      差异完全由参数的 <code>init_policy</code> 决定。</p>
+    <table id="order-table"></table>
+  </div>
+</main>
+
+<script>
+let D = null;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>]/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const badgeCls = src => src.startsWith("service:") ? "b-dangerous"
+  : src.startsWith("inherited") ? "b-inherited"
+  : src.startsWith("node") ? "b-inherited" : "b-default";
+const label = src => src.startsWith("service:") ? "服务写入:" + src.slice(8)
+  : src.startsWith("inherited:") ? "继承自:" + src.slice(10)
+  : src.startsWith("node") ? "节点:" + src : src;
+
+function table(el, headers, rows) {
+  el.innerHTML = "<thead><tr>" + headers.map(h => `<th>${esc(h)}</th>`).join("")
+    + "</tr></thead><tbody>"
+    + rows.map(r => "<tr>" + r.map(c => `<td>${c}</td>`).join("") + "</tr>").join("")
+    + "</tbody>";
+}
+
+async function init() {
+  D = await (await fetch("/api/data")).json();
+  $("#meta-line").textContent =
+    `${D.meta.n_params} 个参数 · ${D.meta.n_services} 个服务 · ${D.meta.n_nodes} 台节点 · ` +
+    `旧名单 ${D.meta.n_legacy_allowlist} 条 → 真值安全名单 ${D.meta.n_safe_allowlist} 条`;
+  renderOverview(); renderParams(); renderNodeControls(); renderPlan(); renderOrder();
+}
+
+function renderOverview() {
+  const pm = D.policy_metrics, leg = pm.legacy;
+  const cards = [
+    ["旧名单·起不来的服务", leg.failed_services, "var(--deny)"],
+    ["旧名单·被误伤服务", leg.affected_services, "var(--danger)"],
+    ["一刀切·起不来的服务", pm.banall.failed_services, "var(--deny)"],
+    ["整改后·起不来", pm.remediated.failed_services, "var(--safe)"],
+    ["整改后·被误伤", pm.remediated.affected_services, "var(--safe)"],
+    ["平台归类正确率", (D.classification.matrix.accuracy * 100).toFixed(1) + "%",
+      "var(--accent)"],
+  ];
+  $("#kpi-cards").innerHTML = cards.map(([k, v, c]) =>
+    `<div class="card"><div class="k">${esc(k)}</div><div class="v" style="color:${c}">${v}</div></div>`).join("");
+
+  const names = { legacy: "旧放行名单", banall: "一刀切全禁", truth: "真值安全名单", remediated: "按方案整改后" };
+  table($("#policy-table"),
+    ["策略", "服务总数", "起不来", "被误伤", "未满足需求条数", "正常启动"],
+    Object.keys(names).map(k => {
+      const r = pm[k];
+      return [names[k], r.total_services,
+        `<b style="color:${r.failed_services ? 'var(--deny)' : 'var(--safe)'}">${r.failed_services}</b>`,
+        `<b style="color:${r.affected_services ? 'var(--danger)' : 'var(--safe)'}">${r.affected_services}</b>`,
+        r.unmet_demands, r.started_ok];
+    }));
+
+  table($("#incident-table"),
+    ["节点", "写入者", "参数", "被改成", "受害服务", "受害团队", "命中的空间"],
+    D.incidents.filter(i => i.policy === "legacy").map(i =>
+      [esc(i.node), esc(i.writer), `<code>${esc(i.param)}</code>`, esc(i.value),
+       esc(i.victim), esc(i.victim_team),
+       `<span class="pill">${esc(i.namespace)}</span>`]));
+
+  const failedBy = {};
+  for (const [pol, list] of Object.entries(D.failures)) {
+    failedBy[pol] = [...new Set(list.map(f => f.service))];
+  }
+  table($("#failed-table"), ["策略", "起不来数", "服务列表"],
+    Object.entries(names).map(([k, cn]) =>
+      [cn, (failedBy[k] || []).length,
+       `<span class="small">${(failedBy[k] || []).map(esc).join(", ") || "无"}</span>`]));
+}
+
+function renderParams() {
+  const scopes = [...new Set(D.params.map(p => p.scope))];
+  scopes.forEach(s => $("#filter-scope").insertAdjacentHTML("beforeend",
+    `<option value="${s}">${s}</option>`));
+  const draw = () => {
+    const q = $("#param-search").value.toLowerCase();
+    const fs = $("#filter-scope").value, fc = $("#filter-class").value;
+    const fm = $("#filter-mismatch").value;
+    const rows = D.params.filter(p =>
+      p.name.toLowerCase().includes(q) && (!fs || p.scope === fs) &&
+      (!fc || p.truth_class === fc) &&
+      (fm !== "yes" || p.truth_class !== p.naive_class))
+      .map(p => [
+        `<code>${esc(p.name)}</code><div class="small">${esc(p.note)}</div>`,
+        `<span class="pill">${esc(p.scope)}</span><div class="small">${esc(p.init_policy)}${p.readonly ? " · readonly" : ""}</div>`,
+        `<span class="badge b-${p.truth_class}">${p.truth_class}</span><div class="small">${esc(p.truth_why)}</div>`,
+        `<span class="badge b-${p.naive_class}">${p.naive_class}</span>`,
+        p.in_legacy_allowlist ? "✅ 在名单" : "❌ 不在",
+      ]);
+    table($("#param-table"), ["参数", "真实归属 / 初始化", "真实类别 (内核语义)", "平台朴素判断", "旧名单"], rows);
+  };
+  ["#param-search", "#filter-scope", "#filter-class", "#filter-mismatch"]
+    .forEach(s => $(s).addEventListener("input", draw));
+  draw();
+}
+
+function renderNodeControls() {
+  D.nodes.legacy.forEach(n => $("#node-select").insertAdjacentHTML("beforeend",
+    `<option>${n.name}</option>`));
+  ["#node-select", "#node-policy", "#node-param-search"]
+    .forEach(s => $(s).addEventListener("input", renderNodeView));
+  renderNodeView();
+}
+
+function renderNodeView() {
+  const nodeName = $("#node-select").value || D.nodes.legacy[0].name;
+  const pol = $("#node-policy").value;
+  const q = $("#node-param-search").value.toLowerCase();
+  const node = D.nodes[pol].find(n => n.name === nodeName);
+
+  const initRows = Object.entries(node.params)
+    .filter(([k]) => k.toLowerCase().includes(q))
+    .map(([k, e]) => {
+      const p = D.params.find(x => x.name === k);
+      return [`<code>${esc(k)}</code>`,
+        `<span class="pill">${esc(p.scope)}</span>`,
+        `<span class="val-cell">${esc(e.value)}</span>`,
+        `<span class="badge ${badgeCls(e.source)}">${esc(label(e.source))}</span>`,
+        e.history.length ? `<div class="hist">${e.history.map(h =>
+          `t${h.tick}:${esc(h.source)}=${esc(h.value)}`).join("<br>")}</div>` : ""];
+    });
+  table($("#node-init-table"), ["参数", "归属", "节点当前值", "来源", "历史"], initRows);
+
+  const contRows = [];
+  for (const c of node.containers) {
+    const tag = (c.host_network ? " host-net" : "") + (c.host_ipc ? " host-ipc" : "")
+      + (c.privileged ? " 特权" : "");
+    if (!c.started) {
+      contRows.push([`<b>${esc(c.service)}</b> <span class="pill">${esc(tag)}</span>`,
+        esc(c.team),
+        `<span class="badge b-denied">启动失败</span>`,
+        c.failures.map(f => `${esc(f.param)}: ${esc(f.error)}`).join("<br>"), ""]);
+      continue;
+    }
+    for (const [pname, e] of Object.entries(c.view)) {
+      if (!pname.toLowerCase().includes(q)) continue;
+      const p = D.params.find(x => x.name === pname);
+      contRows.push([
+        `<b>${esc(c.service)}</b> <span class="pill">${esc(tag)}</span>`,
+        esc(c.team),
+        `<code>${esc(pname)}</code><br><span class="small">${esc(p.scope)}</span>`,
+        `<span class="val-cell">${esc(e.value)}</span>`,
+        `<span class="badge ${badgeCls(e.source)}">${esc(label(e.source))}</span>`,
+        `<span class="small">${esc(e.namespace)}${e.shared ? " (共享节点空间)" : " (私有)"}</span>`]);
+    }
+  }
+  table($("#node-container-table"),
+    ["容器", "团队", "参数", "容器看到的值", "来源", "落在哪个空间"], contRows);
+}
+
+function renderPlan() {
+  const p = D.plan;
+  $("#plan-add").innerHTML = p.allowlist_add.map(x => `<code>${esc(x)}</code>`).join(" ") || "无";
+  $("#plan-remove").innerHTML = p.allowlist_remove.map(x => `<code>${esc(x)}</code>`).join(" ") || "无";
+  table($("#plan-nodes"), ["节点", "参数", "统一值"],
+    Object.entries(p.node_settings).flatMap(([n, s]) =>
+      Object.entries(s).map(([k, v]) => [esc(n), `<code>${esc(k)}</code>`, esc(v)])));
+  table($("#plan-reloc"), ["服务", "原节点", "目标节点", "参数", "原因"],
+    p.relocations.map(r => [esc(r.service), esc(r.from), esc(r.to),
+      `<code>${esc(r.param)}</code>`, esc(r.reason)]));
+  table($("#plan-host"), ["服务", "节点", "参数", "期望值", "规则"],
+    p.host_network_rules.map(r => [esc(r.service), esc(r.node),
+      `<code>${esc(r.param)}</code>`, esc(r.value), esc(r.rule)]));
+  table($("#plan-infeasible"), ["服务", "参数", "值", "原因"],
+    p.infeasible.map(x => [esc(x.service), `<code>${esc(x.param)}</code>`,
+      esc(x.value), esc(x.reason)]));
+  $("#plan-rationale").innerHTML = p.rationale.map(r => `<li>${esc(r)}</li>`).join("");
+}
+
+function renderOrder() {
+  table($("#order-table"),
+    ["参数 (归属 / 初始化)", "① 节点先改→容器看到", "① 来源",
+     "② 先起容器→节点改后容器看到", "② 来源", "两顺序一致?"],
+    D.ordering_demo.map(r => [
+      `<code>${esc(r.param)}</code><br><span class="small">${esc(r.scope)} / ${esc(r.init_policy)}</span>`,
+      esc(r.node_first_container_sees.value),
+      `<span class="badge ${badgeCls(r.node_first_container_sees.source)}">${esc(label(r.node_first_container_sees.source))}</span>`,
+      esc(r.container_first_sees_after_node_change.value),
+      `<span class="badge ${badgeCls(r.container_first_sees_after_node_change.source)}">${esc(label(r.container_first_sees_after_node_change.source))}</span>`,
+      r.same_in_both_orders ? "✅ 一致" : "❌ <b>不一致</b>"]));
+}
+
+document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.remove("active"));
+  document.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  $("#tab-" + b.dataset.tab).classList.add("active");
+}));
+init();
+</script>
+</body>
+</html>
